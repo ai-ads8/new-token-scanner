@@ -15,6 +15,7 @@ from aiohttp import web
 import checks
 import config as C
 import notify
+import source_analysis
 from scoring import score_evm, score_sol
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -50,21 +51,26 @@ def chat_for(score, hard_fail):
     return C.TELEGRAM_CHAT_ID
 
 
-async def process_evm(chain_key, token, source):
+async def process_evm(chain_key, token, source, delay=None):
     ch = C.EVM_CHAINS[chain_key]
-    await asyncio.sleep(C.CHECK_DELAY_EVM)
+    await asyncio.sleep(C.CHECK_DELAY_EVM if delay is None else delay)
     async with WORKERS:
         STATS["checked"] += 1
         market = await checks.dexscreener(SESSION, ch["dexscreener"], token)
-        # met filter: goedkope voorfilter, zodat we GoPlus (rate limit) sparen
         if C.FILTER and (not market or not (C.MIN_LIQ_USD <= market["liq"] <= C.MAX_LIQ_USD)):
             return reject("liquiditeit")
-        gp, hp = await asyncio.gather(
+        gp, hp, src, nat = await asyncio.gather(
             checks.goplus_evm(SESSION, ch["chain_id"], token),
             checks.honeypot_is(SESSION, ch["chain_id"], token),
+            source_analysis.fetch(SESSION, ch["chain_id"], token, C.ETHERSCAN_API_KEY),
+            checks.native_price_usd(SESSION, ch["dexscreener"], ch["wrapped"]),
         )
+        bal_usd = await checks.native_balance_usd(SESSION, checks.wss_to_http(ch["http"] or ch["wss"]), token, nat)
         score, reasons, warn = score_evm(market, gp, hp)
-    await handle(ch["name"], token, source, market, score, reasons, warn, ch["explorer"], ch["dexscreener"])
+    tvl = max(market["liq"] if market else 0, bal_usd)
+    if not await gate(chain_name=ch["name"], token=token, tvl=tvl, market=market, src=src):
+        return
+    await handle(ch["name"], token, source, market, score, reasons, warn, ch["explorer"], ch["dexscreener"], src, tvl)
 
 
 async def process_sol(mint, source, migrated):
@@ -76,10 +82,32 @@ async def process_sol(mint, source, migrated):
             return reject("geen")
         gp = await checks.goplus_solana(SESSION, mint)
         score, reasons, warn = score_sol(market, gp, migrated)
-    await handle("Solana", mint, source, market, score, reasons, warn, "https://solscan.io/token/", "solana")
+    tvl = market["liq"] if market else 0
+    if not await gate(chain_name="Solana", token=mint, tvl=tvl, market=market, src=None):
+        return
+    await handle("Solana", mint, source, market, score, reasons, warn,
+                 "https://solscan.io/token/", "solana", None, tvl)
 
 
-async def handle(chain_name, token, source, market, score, reasons, warn, explorer, dex_slug):
+async def gate(chain_name, token, tvl, market, src):
+    """Activiteit/geld + eigen-code-poort. Staat los van het scam-label."""
+    txns = (market["buys_h1"] + market["sells_h1"]) if market else 0
+    has_activity = tvl >= C.MIN_TVL_USD or (C.MIN_TXNS_H1 and txns >= C.MIN_TXNS_H1)
+    if C.MIN_TVL_USD or C.MIN_TXNS_H1:
+        if not has_activity:
+            return reject("activiteit") or False
+    if C.CUSTOM_ONLY:
+        if not src or not src.get("available"):
+            return reject("geen-source") or False
+        if not src.get("verified"):
+            return reject("niet-geverifieerd") or False
+        pct = src.get("custom_pct")
+        if pct is not None and pct < C.MIN_CUSTOM_PCT:
+            return reject("te-weinig-custom") or False
+    return True
+
+
+async def handle(chain_name, token, source, market, score, reasons, warn, explorer, dex_slug, src=None, tvl=0):
     hard_fail = None
     if score is None:
         if C.FILTER:
@@ -92,9 +120,12 @@ async def handle(chain_name, token, source, market, score, reasons, warn, explor
     STATS["alerts"] += 1
     RECENT.append({"t": int(time.time()), "chain": chain_name, "token": token, "source": source,
                    "symbol": market["symbol"] if market else None, "score": score, "scam": hard_fail,
-                   "liq": market["liq"] if market else 0, "warn": warn})
+                   "liq": market["liq"] if market else 0, "tvl": round(tvl),
+                   "custom_pct": round(src["custom_pct"], 0) if src and src.get("custom_pct") is not None else None,
+                   "code_flags": src.get("flags") if src else None, "warn": warn})
     log.info("ALERT %s %s score %.0f %s", chain_name, market["symbol"] if market else token, score, hard_fail or "")
-    notify.send(notify.format_alert(chain_name, token, source, market, score, reasons, warn, explorer, hard_fail),
+    notify.send(notify.format_alert(chain_name, token, source, market, score, reasons, warn,
+                                    explorer, hard_fail, src, tvl),
                 chat_for(score, hard_fail))
     if C.RECHECK_DELAY > 0 and market and not hard_fail:
         asyncio.create_task(recheck(chain_name, token, market, explorer, dex_slug))
@@ -172,6 +203,58 @@ async def evm_listener(chain_key):
             backoff = min(backoff * 2, 60)
 
 
+async def contract_listener(chain_key):
+    """Optioneel: volgt ALLE nieuwe contract-creaties (niet alleen token-pairs).
+    Zwaar op gratis RPC, dus alleen aan als <CHAIN>_CONTRACT_SCAN=1."""
+    ch = C.EVM_CHAINS[chain_key]
+    if not ch.get("contract_scan"):
+        return
+    http = checks.wss_to_http(ch["http"] or ch["wss"])
+    if not ch["wss"] or not http:
+        log.warning("%s: contract-scan aan maar geen RPC", ch["name"])
+        return
+    backoff = 2
+    rid = 100
+
+    async def rpc(ws_unused, method, params):
+        nonlocal rid
+        rid += 1
+        async with SESSION.post(http, json={"jsonrpc": "2.0", "id": rid, "method": method,
+                                            "params": params}, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            return (await r.json(content_type=None)).get("result")
+
+    while True:
+        try:
+            async with websockets.connect(ch["wss"], ping_interval=20, max_size=2**23) as ws:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_subscribe",
+                                          "params": ["newHeads"]}))
+                log.info("%s: contract-scan verbonden", ch["name"])
+                STATS["ws"][ch["name"] + " creaties"] = "verbonden"
+                backoff = 2
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("method") != "eth_subscription":
+                        continue
+                    num = msg["params"]["result"].get("number")
+                    if not num:
+                        continue
+                    block = await rpc(ws, "eth_getBlockByNumber", [num, True])
+                    for tx in (block or {}).get("transactions", []):
+                        if tx.get("to") is not None:
+                            continue  # alleen contract-creaties (geen ontvanger)
+                        rc = await rpc(ws, "eth_getTransactionReceipt", [tx["hash"]])
+                        addr = (rc or {}).get("contractAddress")
+                        if addr and first_time(f"{chain_key}:{addr.lower()}"):
+                            STATS["seen"][ch["name"] + " creaties"] = STATS["seen"].get(ch["name"] + " creaties", 0) + 1
+                            asyncio.create_task(process_evm(chain_key, addr.lower(), "nieuw contract",
+                                                            delay=C.CONTRACT_SCAN_RECHECK))
+        except Exception as e:
+            STATS["ws"][ch["name"] + " creaties"] = f"herverbinden ({type(e).__name__})"
+            log.warning("%s contract-scan weg (%s), opnieuw over %ss", ch["name"], e, backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+
+
 async def solana_listener():
     """PumpPortal (gratis websocket) voor pump.fun: nieuwe tokens en migraties."""
     if not (C.SOL_NEW_PUMPFUN or C.SOL_MIGRATIONS):
@@ -231,7 +314,8 @@ async def pumpfun_digest():
 async def health(_):
     up = int(time.time() - STATS["started"])
     return web.json_response({**{k: v for k, v in STATS.items() if k != "started"}, "uptime_min": up // 60,
-                              "filter": C.FILTER, "telegram_queue": notify.queue_sizes(),
+                              "filter": C.FILTER, "custom_only": C.CUSTOM_ONLY, "min_tvl_usd": C.MIN_TVL_USD,
+                              "etherscan_key": bool(C.ETHERSCAN_API_KEY), "telegram_queue": notify.queue_sizes(),
                               "telegram_dropped": notify.DROPPED["n"]})
 
 
@@ -250,6 +334,7 @@ async def on_start(app):
     SESSION = aiohttp.ClientSession(headers={"User-Agent": "new-token-scanner/1.0"})
     notify.start(SESSION)
     tasks = [asyncio.create_task(evm_listener(k)) for k in C.EVM_CHAINS]
+    tasks += [asyncio.create_task(contract_listener(k)) for k in C.EVM_CHAINS]
     tasks.append(asyncio.create_task(solana_listener()))
     tasks.append(asyncio.create_task(pumpfun_digest()))
     app["tasks"] = tasks

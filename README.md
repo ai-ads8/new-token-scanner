@@ -68,3 +68,25 @@ Zonder Telegram-variabelen worden de alerts in de console gelogd.
 ## Let op
 
 Een score van 100 betekent alleen dat er geen bekende rode vlaggen zijn gevonden. Rugpulls via nieuwe trucs, gecoördineerde dumps en wallets van de dev die zich als gewone kopers voordoen, haalt geen enkele scanner er volledig uit.
+
+## Pipeline (v2): eigen code + activiteit
+
+De bot vangt nieuwe tokens/contracts op en voegt per stuk toe:
+
+1. **Markt + veiligheid** (DexScreener, GoPlus, honeypot.is) → risico-label.
+2. **Eigen code**: via de geverifieerde source (Etherscan v2, één gratis key voor ETH/Base/BSC) bepaalt hij hoeveel **eigen code** een team bovenop standaardbibliotheken (OpenZeppelin e.d.) heeft gezet, welke libraries gebruikt zijn, en markeert opvallende dingen in die eigen code (aanpasbare fees, blacklist, handel aan/uit, minten, delegatecall, assembly, upgradebaar). In het bericht: `📄 37% eigen code · openzeppelin` + `🧩 ...`.
+3. **Geld/activiteit**: `🏦 geld/liquiditeit erin`. TVL = max(liquiditeit, saldo dat het contract zelf vasthoudt). Alleen tokens/contracts met `MIN_TVL_USD` of meer (of genoeg trades) komen door — zo filter je de duizenden dode contracts eruit.
+
+**Nieuwe instellingen**
+
+| Variabele | Standaard | Wat |
+|---|---|---|
+| `MIN_TVL_USD` | 15000 | minimale liquiditeit/saldo; 0 = alles |
+| `MIN_TXNS_H1` | 0 | alternatief: minstens zoveel trades in 1 uur |
+| `ETHERSCAN_API_KEY` | leeg | gratis key (etherscan.io/apis); zonder key geen code-analyse |
+| `CUSTOM_ONLY` | 0 | 1 = alleen contracts met ≥ `MIN_CUSTOM_PCT` eigen code |
+| `MIN_CUSTOM_PCT` | 15 | drempel eigen code in % |
+| `ETH_HTTP` / `BASE_HTTP` / `BSC_HTTP` | leeg | HTTP-RPC voor de saldo-check (anders uit de WSS afgeleid) |
+| `ETH_CONTRACT_SCAN` enz. | 0 | 1 = álle contract-creaties volgen, niet alleen token-pairs (zwaar op gratis RPC) |
+
+Zonder `ETHERSCAN_API_KEY` werkt de rest gewoon; je mist dan alleen het eigen-code-label.

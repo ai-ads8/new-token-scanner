@@ -82,7 +82,21 @@ def verdict(score, hard_fail):
     return "🔴", "hoog risico"
 
 
-def format_alert(chain_name, token, source, market, score, reasons, warn, explorer, hard_fail=None):
+def _code_line(src):
+    if not src or not src.get("available"):
+        return None
+    if not src.get("verified"):
+        return "📄 contract NIET geverifieerd (geen broncode)"
+    pct = src.get("custom_pct")
+    libs = ", ".join(src.get("libs") or []) or "geen bekende library"
+    pct_txt = f"{pct:.0f}% eigen code" if pct is not None else "eigen code onbekend"
+    line = f"📄 {pct_txt} · {libs}"
+    if src.get("flags"):
+        line += "\n🧩 " + " · ".join(src["flags"])
+    return line
+
+
+def format_alert(chain_name, token, source, market, score, reasons, warn, explorer, hard_fail=None, src=None, tvl=0):
     e = html.escape
     emoji, label = verdict(score, hard_fail)
     head = f"{e(market['symbol'])}</b> · {e(market['name'])}" if market else f"onbekend</b>"
@@ -91,6 +105,11 @@ def format_alert(chain_name, token, source, market, score, reasons, warn, explor
         f"<b>{e(label)}</b> · score {score:.0f}/100 · {e(source)}",
         "",
     ]
+    if tvl:
+        lines.append(f"🏦 geld/liquiditeit erin: {_usd(tvl)}")
+    code = _code_line(src)
+    if code:
+        lines.append(e(code).replace("&#x27;", "'"))
     if market:
         lines += [
             f"💧 Liq {_usd(market['liq'])} · MC {_usd(market['mcap'])}",

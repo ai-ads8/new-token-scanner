@@ -162,3 +162,41 @@ async def goplus_solana(session, mint):
         "holders": int(_f(r.get("holder_count"))),
         "top10_pct": top10,
     }
+
+
+_price_cache = {}
+
+
+def wss_to_http(wss):
+    if not wss:
+        return ""
+    return wss.replace("wss://", "https://").replace("ws://", "http://")
+
+
+async def native_balance_usd(session, http_rpc, address, native_price):
+    """ETH/BNB-saldo dat dit contract vasthoudt, in USD. 0 bij geen RPC of fout."""
+    if not http_rpc or not native_price:
+        return 0.0
+    try:
+        async with session.post(http_rpc, json={
+            "jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [address, "latest"],
+        }, timeout=aiohttp.ClientTimeout(total=12)) as r:
+            data = await r.json(content_type=None)
+        wei = int(data.get("result", "0x0"), 16)
+        return wei / 1e18 * native_price
+    except Exception as e:
+        log.debug("balance faalde: %s", e)
+        return 0.0
+
+
+async def native_price_usd(session, chain_slug, wrapped):
+    """Prijs van de wrapped native token (WETH/WBNB), 10 min gecached."""
+    import time
+    hit = _price_cache.get(chain_slug)
+    if hit and time.time() - hit[1] < 600:
+        return hit[0]
+    m = await dexscreener(session, chain_slug, wrapped)
+    price = m["price"] if m else 0.0
+    if price:
+        _price_cache[chain_slug] = (price, time.time())
+    return price

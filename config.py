@@ -35,6 +35,24 @@ MAX_TOP10_PCT = env_float("MAX_TOP10_PCT", 45)
 # die door de checks en MIN_SCORE komen.
 FILTER = env_bool("FILTER", "0")
 
+# --- Activiteit / geld ---------------------------------------------------
+# Alleen tokens/contracts met echt gebruik of geld erop. TVL = max(liquiditeit,
+# saldo in het contract). Zet op 0 om alles te zien.
+MIN_TVL_USD = env_float("MIN_TVL_USD", 15000)
+MIN_TXNS_H1 = env_float("MIN_TXNS_H1", 0)   # of: minstens zoveel trades in 1 uur
+
+# --- Eigen code (OpenZeppelin + custom) ----------------------------------
+# Etherscan v2: één gratis key werkt voor ETH, Base en BSC (etherscan.io/apis).
+ETHERSCAN_API_KEY = os.getenv("ETHERSCAN_API_KEY", "")
+# CUSTOM_ONLY=1: alleen contracts met genoeg eigen code bovenop de libraries.
+CUSTOM_ONLY = env_bool("CUSTOM_ONLY", "0")
+MIN_CUSTOM_PCT = env_float("MIN_CUSTOM_PCT", 15)
+
+# --- Alle contract-creaties volgen (niet alleen token-pairs) -------------
+# Zwaar op gratis RPC (elk blok ophalen). Per chain aan te zetten met bv.
+# ETH_CONTRACT_SCAN=1. Standaard uit; de pair/pool-route blijft altijd aan.
+CONTRACT_SCAN_RECHECK = env_float("CONTRACT_SCAN_RECHECK", 1800)  # na 30 min checken op activiteit
+
 # Solana: pump.fun maakt duizenden tokens per dag. Die komen gebundeld binnen
 # (één bericht per PUMPFUN_DIGEST_SEC), migraties krijgen een volledige check.
 SOL_NEW_PUMPFUN = env_bool("SOL_NEW_PUMPFUN", "1")
@@ -61,6 +79,9 @@ EVM_CHAINS = {
             "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f": ("Uniswap V2", PAIR_CREATED),
             "0x1f98431c8ad98523631ae4a59f267346ea31f984": ("Uniswap V3", POOL_CREATED_V3),
         },
+        "wrapped": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+        "http": os.getenv("ETH_HTTP", ""),
+        "contract_scan": env_bool("ETH_CONTRACT_SCAN", "0"),
         "quotes": {
             "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",  # WETH
             "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",  # USDC
@@ -78,6 +99,9 @@ EVM_CHAINS = {
             "0x8909dc15e40173ff4699343b6eb8132c65e18ec6": ("Uniswap V2", PAIR_CREATED),
             "0x33128a8fc17869897dce68ed026d694621f6fdfd": ("Uniswap V3", POOL_CREATED_V3),
         },
+        "wrapped": "0x4200000000000000000000000000000000000006",
+        "http": os.getenv("BASE_HTTP", ""),
+        "contract_scan": env_bool("BASE_CONTRACT_SCAN", "0"),
         "quotes": {
             "0x4200000000000000000000000000000000000006",  # WETH
             "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",  # USDC
@@ -93,6 +117,9 @@ EVM_CHAINS = {
             "0xca143ce32fe78f1f7019d7d551a6402fc5350c73": ("PancakeSwap V2", PAIR_CREATED),
             "0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865": ("PancakeSwap V3", POOL_CREATED_V3),
         },
+        "wrapped": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+        "http": os.getenv("BSC_HTTP", ""),
+        "contract_scan": env_bool("BSC_CONTRACT_SCAN", "0"),
         "quotes": {
             "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",  # WBNB
             "0x55d398326f99059ff775485246999027b3197955",  # USDT

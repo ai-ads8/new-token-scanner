@@ -125,6 +125,10 @@ def format_alert(chain_name, token, source, market, score, reasons, warn, explor
     links = [f"<a href=\"{e(explorer + token)}\">Explorer</a>"]
     if market and market.get("url"):
         links.insert(0, f"<a href=\"{e(market['url'])}\">DexScreener</a>")
+    # directe link naar de geverifieerde code (#code-tab) als die er is
+    if src and src.get("verified") and "/token/" in explorer:
+        code_url = explorer.replace("/token/", "/address/") + token + "#code"
+        links.append(f"<a href=\"{e(code_url)}\">Code</a>")
     lines += ["", f"<code>{e(token)}</code>", " · ".join(links)]
     return "\n".join(lines)
 
